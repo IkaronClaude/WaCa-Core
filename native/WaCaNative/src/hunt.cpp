@@ -124,8 +124,16 @@ void __fastcall LandedDetour(void* componentPtr, void* hit, void* characterPtr) 
     auto* cat = static_cast<UObject*>(characterPtr);
     // a component's outer is its actor (the prey)
     UObject* prey = component ? component->GetOuterPrivate() : nullptr;
+    // EVERY LANDING -> Lua HuntLanded (prey, cat, "1" caught / "0" not): the one honest catch signal - the hunted
+    // sequence's end also follows a miss and a pounce that never landed (operator log 2026-11-27, line 272), and
+    // HuntCaught / HuntMissed come only for rolled kinds with the roll on. A landing the roll doesn't decide is the
+    // game's own instakill: caught.
+    auto landed = [&](bool caught) {
+        if (prey) bridge::Emit("HuntLanded", {Narrow(prey->GetFullName()), cat ? Narrow(cat->GetFullName()) : std::string(), caught ? "1" : "0"});
+    };
     if (!g_on || !prey || !cat || !Decide(prey, "landed")) {
         g_landed(componentPtr, hit, characterPtr);
+        landed(true);
         return;
     }
     Decision d;
@@ -137,6 +145,7 @@ void __fastcall LandedDetour(void* componentPtr, void* hit, void* characterPtr) 
     logx::Line(L"[hunt] t=%lld landed on %s -> %s", NowMs(), prey->GetName().c_str(), d.caught ? L"caught" : L"nothing to catch");
     if (!d.announced) Announce(prey, cat, d.caught, d.chance);
     if (d.caught) g_landed(componentPtr, hit, characterPtr);
+    landed(d.caught);
 }
 
 // THE POUNCE'S TIMELINE (2026-10-30, the pounce walk spec): the prey component's other two hunt slots, logged with

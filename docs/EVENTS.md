@@ -52,7 +52,8 @@ These are stable for other mods to use (positional arguments as listed).
 `GameSaved` (context), `KeyDown` / `KeyUp` (_, key name - mouse buttons too), `MouseMove` (_, x, y),
 `MouseWheel` (_, notches), `AreaOverlap` (area, other, "1" entering / "0" leaving, ...),
 `HuntCaught` / `HuntMissed` / `PreyFlee` (prey, cat, ...), `HuntPounce` (prey, "1" the pounce walk starts / "0" the
-leap), `HuntSequenceEnd` (prey: the catch animation is over), `SteamTextInput` (submitted, text), the sequencer:
+leap), `HuntLanded` (prey, cat, "1" caught / "0" not - EVERY landing of a pounce, rolled or the game's own instakill;
+the one honest catch signal, since 1.2.0), `HuntSequenceEnd` (prey: the hunt's animation is over - after a miss too), `SteamTextInput` (submitted, text), the sequencer:
 `SequenceStarted` / `SequenceFinished` (manager, the sequence's id), `SequenceEnded`, `DialogueStarted` (manager, the
 dialogue's id), `DialogueNext`. Any other game function: `WaCa.Watch` (see API.md).
 
