@@ -2,7 +2,7 @@
 -- Main Quests and Side Quests): the game's own sub-tab button (its class, made like any widget) after Side Quests in
 -- the page's tab row (HorizontalBox); while it is selected both quest lists are hidden and the page's detail panel
 -- (mcGuiCurrentQuest - the game's current-objective look) shows the HUD panels' statuses (WaCa.HudPanel - Clan Life's
--- day: the duty, where, how far along), the first by order. Chosen by TriggerR past Side Quests (TriggerL back) or a
+-- day: the duty, where, how far along), the first by order. Chosen by a right (Right, ShoulderR, TriggerR) past Side Quests (a left back) or a
 -- click on it; Main / Side clicked or the page left = the game's own tabs again. config/panels.ini [QuestTab] On /
 -- Title. The game knows nothing of the tab: its own navigation, hidden lists and detail are put back when it closes.
 local QuestTab = {}
@@ -195,18 +195,33 @@ function QuestTab.Init(c)
         local ok, n = pcall(function() return screen:GetClass():GetFName():ToString() end)
         if ok and n == "WBP_GuiScreenPause_C" then ExecuteInGameThread(watch) end
     end)
-    -- (the page's own tab keys: TriggerR past Side Quests = ours; TriggerL from ours = back to Side Quests)
+    -- (the page's own tab keys: a RIGHT past Side Quests = ours; a LEFT from ours = back to Side Quests. Every kind of
+    -- right / left the game's commands have (ECommands): Button_Right / Left, the left stick's, ShoulderR / L, TriggerR / L -
+    -- TriggerR alone missed the operator's left / right on the patched game, 2026-11-27: the tab was out of reach.
+    -- Decided a moment after the game handled the command: only when the game itself stayed on Side Quests.)
+    local RIGHT = { [3] = "Right", [17] = "the stick's right", [10] = "ShoulderR", [TRIGGER_R] = "TriggerR" }
+    local LEFT = { [4] = "Left", [18] = "the stick's left", [9] = "ShoulderL", [TRIGGER_L] = "TriggerL" }
+    local function sideShown(panel)
+        local l = WaCa.Live(panel.mcGuiSideQuestList)
+        return l and l:GetVisibility() ~= COLLAPSED and l:GetVisibility() ~= HIDDEN
+    end
     WaCa.Watch("OnListenCommand", "/Script/SwtEngine.SwtScreen", "WaCaQuestTabCommand", "pre", "Command")
     WaCa.On("WaCaQuestTabCommand", function(_, command)
         command = tonumber(command)
-        if command ~= TRIGGER_L and command ~= TRIGGER_R then return end
+        if not (RIGHT[command] or LEFT[command]) then return end
         ExecuteInGameThread(function()
             local panel = questPanel()
             if not panel then return end
-            local sideOn = WaCa.Live(panel.mcGuiSideQuestList) and panel.mcGuiSideQuestList:GetVisibility() ~= COLLAPSED
-                and panel.mcGuiSideQuestList:GetVisibility() ~= HIDDEN
-            if command == TRIGGER_R and not selected and sideOn then choose(true, "TriggerR past Side Quests")
-            elseif command == TRIGGER_L and selected then choose(false, "TriggerL") end
+            local sideBefore = sideShown(panel)
+            ExecuteInGameThreadWithDelay(60, function()
+                local p = questPanel()
+                if not p then return end
+                if RIGHT[command] and not selected and sideBefore and sideShown(p) then
+                    choose(true, RIGHT[command] .. " past Side Quests")
+                elseif LEFT[command] and selected then
+                    choose(false, LEFT[command])
+                end
+            end)
         end)
     end)
     -- (a click: on our tab = ours; on Main / Side while ours is up = theirs)
