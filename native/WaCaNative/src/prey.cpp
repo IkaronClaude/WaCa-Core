@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -25,6 +26,7 @@
 
 #include "MinHook.h"
 #include "bridge.h"
+#include "hunt.h"
 #include "log.h"
 #include "scan.h"
 
@@ -34,9 +36,19 @@ using namespace RC::Unreal;
 namespace {
 
 using ReactFn = void(__fastcall*)(void* prey, void* character);
-ReactFn g_react = nullptr;
-bool g_tried = false;
+// (several classes can sit behind the slot - the hunting kind WrcPouncePrey and the roaming field creatures,
+// WrcRoamingEnemy: a field mouse is the latter, operator log 2026-11-27 - each implementation hooked once; the detour
+// finds its original through the prey's own vtable entry)
+std::mutex g_reactMutex;
+std::map<void*, ReactFn> g_reacts;          // hooked implementation -> its original
 constexpr int kReactSlot = 0x9F0;
+
+ReactFn OriginalFor(void* prey) {
+    void* impl = (*reinterpret_cast<void***>(prey))[kReactSlot / 8];
+    std::lock_guard<std::mutex> lock(g_reactMutex);
+    auto it = g_reacts.find(impl);
+    return it == g_reacts.end() ? nullptr : it->second;
+}
 
 std::atomic<bool> g_on{false};
 std::mutex g_mutex;
@@ -54,11 +66,22 @@ std::wstring SizeTag(UObject* prey) {
     return tag ? tag->ToString() : L"";
 }
 
+bool IsPeaceful(UObject* prey);
+
 void __fastcall ReactDetour(void* preyPtr, void* characterPtr) {
     auto* prey = static_cast<UObject*>(preyPtr);
     auto* cat = static_cast<UObject*>(characterPtr);
-    if (!g_on || !prey || !cat) {
-        g_react(preyPtr, characterPtr);
+    ReactFn original = OriginalFor(preyPtr);
+    if (!original) return;      // (not one of ours - can't happen: the hook sits on this implementation)
+    // MID-LEAP: no reaction at all - the pounce's own landing decides (operator 2026-11-27: "no animal can react in 0.3
+    // secs"; a mouse and a bird detected the cat 0.3 s before the landing and the game's reaction started a fight)
+    if (prey && hunt::Leaping(prey)) {
+        logx::Line(L"[prey] %s noticed the cat mid-leap - too late to react (the landing decides)", prey->GetName().c_str());
+        return;
+    }
+    // only the kinds that run instead of fighting (PreyPeace) - rats and the rest keep the game's charge
+    if (!g_on || !prey || !cat || !IsPeaceful(prey)) {
+        original(preyPtr, characterPtr);
         return;
     }
     std::wstring tag = SizeTag(prey);
@@ -66,7 +89,7 @@ void __fastcall ReactDetour(void* preyPtr, void* characterPtr) {
         std::lock_guard<std::mutex> lock(g_mutex);
         for (const auto& t : g_excluded) {
             if (!t.empty() && tag == t) {
-                g_react(preyPtr, characterPtr);
+                original(preyPtr, characterPtr);
                 return;
             }
         }
@@ -91,6 +114,13 @@ ExecFn g_encounter = nullptr;
 bool g_encounterTried = false;
 std::mutex g_peaceMutex;
 std::set<int> g_peace;                     // CharacterType values that start no fight
+
+bool IsPeaceful(UObject* prey) {
+    auto* type = prey->GetValuePtrByPropertyNameInChain<uint8_t>(STR("CharacterType"));
+    if (!type) return false;
+    std::lock_guard<std::mutex> lock(g_peaceMutex);
+    return g_peace.count(*type) > 0;
+}
 
 void __fastcall EncounterDetour(UObject* context, void* stack, void* result) {
     if (context) {
@@ -155,21 +185,35 @@ void Peace(const std::wstring& types) {
 }
 
 
+// from any live prey / field creature: its class's OnCharacterDetected thunk must call the reaction slot (the anchor),
+// then the implementation behind that slot in ITS vtable is hooked - once per implementation (several classes)
 bool HookFrom(void* preyObject) {
-    if (g_tried || !preyObject) return g_react != nullptr;
-    g_tried = true;
-    auto* fn = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, STR("/Script/Wrc.WrcPouncePrey:OnCharacterDetected"));
+    if (!preyObject) return false;
+    void* target = (*reinterpret_cast<void***>(preyObject))[kReactSlot / 8];
+    {
+        std::lock_guard<std::mutex> lock(g_reactMutex);
+        if (g_reacts.count(target)) return true;
+    }
+    auto* obj = static_cast<UObject*>(preyObject);
+    UFunction* fn = nullptr;
+    for (UStruct* c = obj->GetClassPrivate(); c && !fn; c = c->GetSuperStruct()) {
+        fn = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, c->GetPathName() + STR(":OnCharacterDetected"));
+    }
     auto* thunk = fn ? reinterpret_cast<uint8_t*>(fn->GetFunc()) : nullptr;
     if (!thunk || !scan::BodyContains(thunk, "FF 90 F0 09 00 00", 1)) {
-        logx::Line(L"[prey] OnCharacterDetected's thunk %p doesn't call the reaction slot - anchors disagree, prey flee OFF", thunk);
+        logx::Line(L"[prey] %s: OnCharacterDetected's thunk %p doesn't call the reaction slot - anchors disagree, not hooked",
+                   obj->GetClassPrivate()->GetName().c_str(), thunk);
         return false;
     }
-    auto* target = (*reinterpret_cast<uint8_t***>(preyObject))[kReactSlot / 8];
-    bool ok = MH_CreateHook(target, reinterpret_cast<void*>(&ReactDetour), reinterpret_cast<void**>(&g_react)) == MH_OK &&
+    ReactFn original = nullptr;
+    bool ok = MH_CreateHook(target, reinterpret_cast<void*>(&ReactDetour), reinterpret_cast<void**>(&original)) == MH_OK &&
               MH_EnableHook(target) == MH_OK;
-    logx::Line(L"[prey] detection reaction at %p (confirmed: OnCharacterDetected's thunk calls its slot)%s", target,
-               ok ? L"" : L" - could not hook");
-    if (!ok) g_react = nullptr;
+    if (ok) {
+        std::lock_guard<std::mutex> lock(g_reactMutex);
+        g_reacts[target] = original;
+    }
+    logx::Line(L"[prey] detection reaction of %s at %p (confirmed: %s's thunk calls its slot)%s",
+               obj->GetClassPrivate()->GetName().c_str(), target, fn->GetFullName().c_str(), ok ? L"" : L" - could not hook");
     return ok;
 }
 
