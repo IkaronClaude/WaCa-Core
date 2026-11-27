@@ -106,6 +106,8 @@ the game's own assets.
 - CaptainJackalope - UE4SS for Warrior Cats on Nexus.
 
 ## Changelog
+- 1.2.0 - for mod makers: the HuntLanded event (every pounce's landing, caught or not - the honest catch signal). The
+  quest page's Clan tab is reached with any right past Side Quests (Right, the stick, ShoulderR, TriggerR).
 - 1.1.0 - for mod makers: WaCa.Spawn (any game object, set on the ground), WaCa.InteractSpot (the game's Interact
   prompt anywhere, and what happens when it's used), WaCa.Say / SayOrShow (a line over a cat's head), WaCa.OnGround.
   A Clan tab in the pause menu's Quest page; HUD goal lines can carry an icon. The mouse-look hook finds its place in
