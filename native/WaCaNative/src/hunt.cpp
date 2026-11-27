@@ -87,7 +87,8 @@ long long NowMs() {
 // runs off) and the landing then catches nothing; a catch goes at the landing (HuntCaught). A prey Lua marked as
 // spotted during the walk (HuntFail) is a miss. A landing without a jump decision rolls there (as before).
 struct Decision { bool caught; double chance; bool announced; };
-std::map<void*, Decision> g_decisions;      // prey -> this pounce's result (cleared at the landing / the sequence end)
+std::map<void*, Decision> g_decisions;
+std::map<void*, long long> g_leaps;         // prey -> the time of the leap at it (cleared at the landing / the end)      // prey -> this pounce's result (cleared at the landing / the sequence end)
 
 // the roll for a prey of a rolled kind (true = there is a decision now)
 bool Decide(UObject* prey, const char* when) {
@@ -128,6 +129,8 @@ void __fastcall LandedDetour(void* componentPtr, void* hit, void* characterPtr) 
     // sequence's end also follows a miss and a pounce that never landed (operator log 2026-11-27, line 272), and
     // HuntCaught / HuntMissed come only for rolled kinds with the roll on. A landing the roll doesn't decide is the
     // game's own instakill: caught.
+    // (the leap is over: from here on a missed prey reacts again - it bolts)
+    if (prey) { std::lock_guard<std::mutex> lock(g_mutex); g_leaps.erase(prey); }
     auto landed = [&](bool caught) {
         if (prey) bridge::Emit("HuntLanded", {Narrow(prey->GetFullName()), cat ? Narrow(cat->GetFullName()) : std::string(), caught ? "1" : "0"});
     };
@@ -162,6 +165,7 @@ void __fastcall PounceReachedDetour(void* componentPtr, bool started, void* requ
     UObject* prey = component ? component->GetOuterPrivate() : nullptr;
     logx::Line(L"[hunt] t=%lld pounce reached (started %d) on %s by %s", NowMs(), started ? 1 : 0,
                prey ? prey->GetName().c_str() : L"?", requester ? static_cast<UObject*>(requester)->GetName().c_str() : L"-");
+    if (prey && !started) { std::lock_guard<std::mutex> lock(g_mutex); g_leaps[prey] = NowMs(); }
     if (prey) bridge::Emit("HuntPounce", {Narrow(prey->GetFullName()), started ? "1" : "0"});
     // the jump: the roll now - a miss is told at once (the prey bolts as the cat leaps)
     if (g_on && prey && !started && Decide(prey, "jumped")) {
@@ -187,7 +191,7 @@ void __fastcall SequenceFinishDetour(void* componentPtr, uint64_t tag) {
     UObject* prey = component ? component->GetOuterPrivate() : nullptr;
     logx::Line(L"[hunt] t=%lld hunted sequence finished on %s", NowMs(), prey ? prey->GetName().c_str() : L"?");
     if (prey) bridge::Emit("HuntSequenceEnd", {Narrow(prey->GetFullName())});
-    if (prey) { std::lock_guard<std::mutex> lock(g_mutex); g_decisions.erase(prey); }
+    if (prey) { std::lock_guard<std::mutex> lock(g_mutex); g_decisions.erase(prey); g_leaps.erase(prey); }
     g_sequenceFinish(componentPtr, tag);
 }
 
@@ -324,6 +328,14 @@ bool LevelInfo(void* levelComponent, int& level, float& exp, float& next, int& c
 bool AddExperience(void* levelComponent, float amount) {
     if (!AddResource(levelComponent, amount, nullptr)) return false;
     logx::Line(L"[hunt] +%.0f EXP", amount);
+    return true;
+}
+
+bool Leaping(void* prey) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_leaps.find(prey);
+    if (it == g_leaps.end()) return false;
+    if (NowMs() - it->second > 5000) { g_leaps.erase(it); return false; }
     return true;
 }
 
